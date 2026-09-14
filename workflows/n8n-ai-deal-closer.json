@@ -1,0 +1,586 @@
+{
+  "name": "AI Reply Handler & Deal-Closer Handoff",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## SETUP CHECKLIST \u2014 AI Reply Handler & Deal-Closer Handoff\n1. Gmail OAuth pre-filled (reused from outreach workflow)\n2. Anthropic API key in the Claude node\n3. Google Sheets + Slack pre-filled (same sheet/channel as the rest of the system)\n4. This workflow polls Gmail every 5 min for new replies\n\n## THE ONLY HUMAN TOUCHPOINT\nAI classifies every reply and either:\n- Handles it autonomously (answers questions, works objections, sends the reply itself), or\n- Detects a genuinely close-ready lead and pings Slack for a human to take over, or\n- Detects unsubscribe/not-interested and permanently suppresses the contact \u2014 no AI reply, no further contact, ever\n\nHumans are never looped in for anything except closing a ready deal.",
+        "height": 340,
+        "width": 480
+      },
+      "id": "sticky-1",
+      "name": "Setup Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -480,
+        -360
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "readStatus": "unread"
+        },
+        "options": {}
+      },
+      "id": "gmail-trigger",
+      "name": "Watch For Replies",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -480,
+        60
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "q0RfSUt0mcPw14Kv",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "1uw6vGSv6F8_DVaNwGGGSwlVmHrif4M96o_2BbAxRCZw",
+          "mode": "list",
+          "cachedResultName": "lead Fully Autonomous B2B Lead Enrichment & AI Outreach",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1uw6vGSv6F8_DVaNwGGGSwlVmHrif4M96o_2BbAxRCZw/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "id",
+          "value": 1812874656
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Email Address",
+              "lookupValue": "={{ $json.from.value[0].address }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "lookup-lead",
+      "name": "Find Matching Lead In Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -220,
+        60
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "nrVQ6wCrJkrOoYtW",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json['Email Address'] }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-lead-known",
+      "name": "Known Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        40,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0BNAFT8T32",
+          "mode": "id"
+        },
+        "text": "=\ud83d\udce5 Reply received from an unrecognized address ({{ $('Watch For Replies').item.json.from.value[0].address }}) \u2014 not in the lead sheet. Might need manual review.",
+        "otherOptions": {}
+      },
+      "id": "notify-unknown",
+      "name": "Notify: Unrecognized Sender",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        300,
+        200
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "gbDLRQmWRbu9Oafw",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "YOUR_ANTHROPIC_API_KEY"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: \"claude-sonnet-4-6\",\n  max_tokens: 700,\n  messages: [{\n    role: \"user\",\n    content: `You handle B2B email replies end-to-end. Lead: ${$json['Contact Name']}, ${$json['Job Title']} at ${$json['Company Name']}. Their reply:\\n\\n\"${$('Watch For Replies').item.json.text}\"\\n\\nClassify intent as one of: hot_lead (wants a call/demo/pricing/ready to move forward), objection (has concerns/questions but still engaged), not_interested, unsubscribe, out_of_office.\\n\\nIf hot_lead: human_handoff must be true, draft_reply can be empty.\\nIf objection: human_handoff false, write a helpful, non-pushy draft_reply addressing their concern in their voice/context, under 100 words.\\nIf not_interested or unsubscribe: human_handoff false, draft_reply empty (we will not reply).\\nIf out_of_office: human_handoff false, draft_reply empty (we'll wait, no action needed).\\n\\nRespond ONLY with valid JSON: {\\\"intent\\\": string, \\\"human_handoff\\\": boolean, \\\"draft_reply\\\": string, \\\"summary\\\": string}`\n  }]\n}) }}"
+      },
+      "id": "claude-classify",
+      "name": "Claude: Classify Reply & Draft Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        300,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "analysis",
+              "type": "object",
+              "value": "={{ JSON.parse($json.content[0].text) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "parse-classification",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        540,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.analysis.intent }}",
+              "rightValue": "unsubscribe",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "leftValue": "={{ $json.analysis.intent }}",
+              "rightValue": "not_interested",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "if-suppress",
+      "name": "Unsubscribe or Not Interested?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        780,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1uw6vGSv6F8_DVaNwGGGSwlVmHrif4M96o_2BbAxRCZw",
+          "mode": "list",
+          "cachedResultName": "lead Fully Autonomous B2B Lead Enrichment & AI Outreach",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1uw6vGSv6F8_DVaNwGGGSwlVmHrif4M96o_2BbAxRCZw/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "id",
+          "value": 1812874656
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "Email Address"
+          ],
+          "value": {
+            "Email Address": "={{ $('Find Matching Lead In Sheet').item.json['Email Address'] }}",
+            "Status": "do_not_contact",
+            "Reply Status": "={{ $('Parse Classification').item.json.analysis.intent }}",
+            "AI Analysis of Reply": "={{ $('Parse Classification').item.json.analysis.summary }}",
+            "Next Action": "Suppressed \u2014 no further contact"
+          }
+        },
+        "options": {}
+      },
+      "id": "suppress-lead",
+      "name": "Suppress Contact Permanently",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1020,
+        -160
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "nrVQ6wCrJkrOoYtW",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.analysis.human_handoff }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-handoff",
+      "name": "Ready For Human To Close?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1020,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1uw6vGSv6F8_DVaNwGGGSwlVmHrif4M96o_2BbAxRCZw",
+          "mode": "list",
+          "cachedResultName": "lead Fully Autonomous B2B Lead Enrichment & AI Outreach",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1uw6vGSv6F8_DVaNwGGGSwlVmHrif4M96o_2BbAxRCZw/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "id",
+          "value": 1812874656
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "Email Address"
+          ],
+          "value": {
+            "Email Address": "={{ $('Find Matching Lead In Sheet').item.json['Email Address'] }}",
+            "Reply Status": "Hot Lead - Ready To Close",
+            "AI Analysis of Reply": "={{ $('Parse Classification').item.json.analysis.summary }}",
+            "Next Action": "Sales rep to take over and close"
+          }
+        },
+        "options": {}
+      },
+      "id": "update-hot-lead",
+      "name": "Mark Hot Lead In Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1260,
+        -40
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "nrVQ6wCrJkrOoYtW",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0BNAFT8T32",
+          "mode": "id"
+        },
+        "text": "=\ud83d\udd25 Hot lead ready to close: *{{ $('Find Matching Lead In Sheet').item.json['Contact Name'] }}* ({{ $('Find Matching Lead In Sheet').item.json['Job Title'] }} at {{ $('Find Matching Lead In Sheet').item.json['Company Name'] }})\\n\\n_AI summary:_ {{ $('Parse Classification').item.json.analysis.summary }}\\n\\n_Their reply:_ {{ $('Watch For Replies').item.json.text }}\\n\\n\ud83d\udc49 Take it from here and close.",
+        "otherOptions": {}
+      },
+      "id": "notify-human-close",
+      "name": "Notify Sales: Take Over & Close",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1500,
+        -40
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "gbDLRQmWRbu9Oafw",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "reply",
+        "messageId": "={{ $('Watch For Replies').item.json.id }}",
+        "message": "={{ $('Parse Classification').item.json.analysis.draft_reply.replace(/\\n/g, '<br>') }}",
+        "options": {}
+      },
+      "id": "send-ai-reply",
+      "name": "Send AI Reply",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1260,
+        140
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "q0RfSUt0mcPw14Kv",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1uw6vGSv6F8_DVaNwGGGSwlVmHrif4M96o_2BbAxRCZw",
+          "mode": "list",
+          "cachedResultName": "lead Fully Autonomous B2B Lead Enrichment & AI Outreach",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1uw6vGSv6F8_DVaNwGGGSwlVmHrif4M96o_2BbAxRCZw/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "id",
+          "value": 1812874656
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "Email Address"
+          ],
+          "value": {
+            "Email Address": "={{ $('Find Matching Lead In Sheet').item.json['Email Address'] }}",
+            "Reply Status": "={{ $('Parse Classification').item.json.analysis.intent }}",
+            "AI Analysis of Reply": "={{ $('Parse Classification').item.json.analysis.summary }}",
+            "Next Action": "AI handled autonomously \u2014 awaiting next reply"
+          }
+        },
+        "options": {}
+      },
+      "id": "log-ai-reply",
+      "name": "Log AI-Handled Reply",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1500,
+        140
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "nrVQ6wCrJkrOoYtW",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Watch For Replies": {
+      "main": [
+        [
+          {
+            "node": "Find Matching Lead In Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Matching Lead In Sheet": {
+      "main": [
+        [
+          {
+            "node": "Known Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Known Lead?": {
+      "main": [
+        [
+          {
+            "node": "Claude: Classify Reply & Draft Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify: Unrecognized Sender",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude: Classify Reply & Draft Response": {
+      "main": [
+        [
+          {
+            "node": "Parse Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Classification": {
+      "main": [
+        [
+          {
+            "node": "Unsubscribe or Not Interested?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unsubscribe or Not Interested?": {
+      "main": [
+        [
+          {
+            "node": "Suppress Contact Permanently",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ready For Human To Close?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready For Human To Close?": {
+      "main": [
+        [
+          {
+            "node": "Mark Hot Lead In Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send AI Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Hot Lead In Sheet": {
+      "main": [
+        [
+          {
+            "node": "Notify Sales: Take Over & Close",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send AI Reply": {
+      "main": [
+        [
+          {
+            "node": "Log AI-Handled Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": ""
+  },
+  "pinData": {},
+  "versionId": "1",
+  "meta": {
+    "instanceId": "ai-reply-handler-deal-closer"
+  }
+}
